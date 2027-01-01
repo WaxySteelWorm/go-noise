@@ -37,6 +37,9 @@ func prependAckRequest(payload []byte) ([]byte, error) {
 // Must be called with session.mu held, before MessageCounter advances.
 func (s *Session) expectAck(onAck func()) {
 	now := time.Now()
+	if s.askedAt.IsZero() {
+		s.askedAt = now
+	}
 	for entry, expected := range s.expectedAcks {
 		if now.After(expected.expires) {
 			delete(s.expectedAcks, entry)
@@ -57,8 +60,15 @@ func (s *Session) expectAck(onAck func()) {
 //
 // Must be called with session.mu held.
 func (s *Session) takeExpectedAcks(acks []AckEntry) []func() {
+	if len(acks) > 0 {
+		s.heard.acked.Store(true)
+	}
+	s.stopWaitingForAck()
 	var callbacks []func()
 	for _, ack := range acks {
+		if ack.TagSetID == s.sendTagSetID {
+			s.ackedCounter = max(s.ackedCounter, uint32(ack.N)+1)
+		}
 		if expected, ok := s.expectedAcks[ack]; ok {
 			delete(s.expectedAcks, ack)
 			callbacks = append(callbacks, expected.onAck)

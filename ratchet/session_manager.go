@@ -88,6 +88,9 @@ type SessionManager struct {
 	// [WithMaxSessions] so an operator can tune it (go-i2p performance.
 	// garlic_encryption_cache_size).
 	maxSessions int
+
+	// unreadable are the last messages that we can't read.
+	unreadable arrivals
 }
 
 // Lock ordering invariant for ratchet session code:

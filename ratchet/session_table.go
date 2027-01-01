@@ -172,10 +172,11 @@ func (sm *SessionManager) isSessionValid(session *Session) bool {
 
 // peerIsSilent reports whether an established session should be restarted because
 // nothing arrives on it. The peer may have lost the session, or missed so many
-// messages that it no longer knows our tags, and has no way to tell us.
+// messages that it no longer knows our tags, and has no way to tell us. If we send
+// New Sessions already, it may have replied to one of them.
 // Must be called with session.mu held.
 func (s *Session) peerIsSilent() bool {
-	return s.handshakeState == nil &&
+	return s.handshakeState == nil && !s.restarting &&
 		time.Since(s.lastReceived) > peerSilenceTimeout &&
 		time.Since(s.Established) > sessionReplaceAge
 }

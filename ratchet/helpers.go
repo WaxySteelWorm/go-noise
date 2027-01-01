@@ -127,6 +127,18 @@ const (
 	// unconfirmedInterval is how often one of the messages held back is sent.
 	unconfirmedInterval = 500 * time.Millisecond
 
+	// ackOverdueAfter is how long the peer may take to acknowledge a message before
+	// we assume that it can't read our messages. i2pd takes up to 8 seconds.
+	ackOverdueAfter = 15 * time.Second
+
+	// maxArrivalPause is the longest pause between messages of the peer before we
+	// assume that they could not reach us.
+	maxArrivalPause = 10 * time.Second
+
+	// restartProbeInterval is how often a message is still sent on a session that
+	// the peer probably can't read any more.
+	restartProbeInterval = 5 * time.Second
+
 	// peerSilenceTimeout is how long we keep sending on a session without hearing
 	// from the peer before opening a new one. i2pd uses the same value
 	// (INACTIVITY_TIMEOUT).

@@ -70,15 +70,19 @@ func (sm *SessionManager) EncryptGarlicMessageWithAck(
 	// Each retransmission uses a fresh ephemeral key, so each produces a
 	// different NSR tag and the responder can answer all of them
 	// (§"Multiple NS Messages").
-	needsNS := false
+	needsNS, owesReply := false, false
 	if exists {
 		session.mu.Lock()
-		needsNS = session.isInitiator && session.handshakeState != nil || session.peerIsSilent() ||
-			session.holdsTagsBack() && ValidateNewSessionPayload(plaintextGarlic) == nil
+		owesReply = session.repliesOnce && !session.nsrSent
+		needsNS = session.needsNewSession(plaintextGarlic, &sm.unreadable)
 		session.mu.Unlock()
 	}
 	sm.mu.RUnlock()
 
+	if owesReply {
+		msg, err = sm.EncryptNewSessionReply(destinationHash, plaintextGarlic)
+		return msg, false, err
+	}
 	if exists && !needsNS {
 		msg, err = sm.encryptExistingSession(session, plaintextGarlic, onAck)
 		return msg, onAck != nil && err == nil, err
@@ -139,6 +143,7 @@ func (sm *SessionManager) storeNewSessionState(
 
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+	session.heard = sm.heardFromLocked(destinationPubKey)
 
 	// A retransmitted New Session must NOT replace the session of an NS that is
 	// still unanswered: each NS carries a fresh ephemeral key, so each produces a
@@ -150,7 +155,8 @@ func (sm *SessionManager) storeNewSessionState(
 	// messages"; §"Multiple NS Messages" - "Each NSR uses the handshake state and
 	// tagset corresponding to the incoming NS."
 	//
-	// Nor may one that is sent to hold back tags replace the session it belongs to.
+	// Nor may one that is sent on an established session replace it, because the
+	// peer may keep that one.
 	if isInitiator {
 		if existing, ok := sm.sessions[destinationHash]; ok && existing.isInitiator {
 			existing.mu.Lock()
@@ -420,6 +426,13 @@ func (sm *SessionManager) EncryptNewSessionReply(
 	if session.isInitiator {
 		session.mu.Unlock()
 		return nil, oops.Errorf("only the responder can send a New Session Reply")
+	}
+
+	// The peer uses the keys of the first reply that arrives, and we those of the
+	// last one we sent.
+	if session.repliesOnce && session.nsrSent {
+		session.mu.Unlock()
+		return nil, oops.Errorf("already replied to the New Session that replaced another")
 	}
 
 	// Take the handshake state of the NS we are replying to: the original one

@@ -68,20 +68,20 @@ func WithNSMaxFutureAge(d time.Duration) SessionManagerOption {
 //   - Future: at most nsMaxFutureAge ahead (default 2 minutes)
 //
 // Spec ref: ecies.rst §"Parameters" — max clock skew: −5 minutes to +2 minutes.
-func (sm *SessionManager) validateNSDateTimeFreshness(payload []byte) error {
+func (sm *SessionManager) validateNSDateTimeFreshness(payload []byte) (sentAt time.Time, err error) {
 	flog("validateNSDateTimeFreshness", logger.Fields{"payload_len": len(payload)}).Debug("Validating NS DateTime freshness")
 	blocks, err := ParsePayload(payload)
 	if err != nil {
-		return oops.Wrapf(err, "NS payload parse failed during freshness check")
+		return sentAt, oops.Wrapf(err, "NS payload parse failed during freshness check")
 	}
 	if len(blocks) == 0 || blocks[0].Type != BlockDateTime {
-		return oops.Errorf("NS payload is missing required DateTime block at position 0")
+		return sentAt, oops.Errorf("NS payload is missing required DateTime block at position 0")
 	}
-	msgTime, err := blocks[0].DateTime()
+	sentAt, err = blocks[0].DateTime()
 	if err != nil {
-		return oops.Wrapf(err, "NS DateTime block is malformed")
+		return sentAt, oops.Wrapf(err, "NS DateTime block is malformed")
 	}
-	return checkTimeWindow(nowFunc().Sub(msgTime), sm.nsMaxPastAge, sm.nsMaxFutureAge)
+	return sentAt, checkTimeWindow(nowFunc().Sub(sentAt), sm.nsMaxPastAge, sm.nsMaxFutureAge)
 }
 
 // checkTimeWindow returns an error when elapsed falls outside the acceptable
