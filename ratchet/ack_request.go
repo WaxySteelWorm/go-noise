@@ -60,7 +60,9 @@ func (s *Session) expectAck(onAck func()) {
 //
 // Must be called with session.mu held.
 func (s *Session) takeExpectedAcks(acks []AckEntry) []func() {
-	s.acked = s.acked || len(acks) > 0
+	if len(acks) > 0 {
+		s.heard.acked.Store(true)
+	}
 	s.stopWaitingForAck()
 	var callbacks []func()
 	for _, ack := range acks {

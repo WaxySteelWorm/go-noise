@@ -894,7 +894,7 @@ func TestInboundSessionEnforcesMaxGarlicSessions(t *testing.T) {
 	keys := randomSessionKeysForTest(t, false)
 	remotePub, _ := randomKeyPair32(t)
 
-	err := sm.initializeInboundRatchetState(remotePub, keys, nil)
+	err := sm.initializeInboundRatchetState(remotePub, keys, nil, time.Now())
 	require.NoError(t, err)
 
 	sm.mu.RLock()

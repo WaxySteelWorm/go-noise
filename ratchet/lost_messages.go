@@ -2,6 +2,7 @@ package ratchet
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-i2p/go-noise/internal/securemem"
@@ -11,6 +12,8 @@ import (
 type arrivals struct {
 	mu          sync.Mutex
 	first, last time.Time
+	// acked is set once the peer acknowledged a message on any session.
+	acked atomic.Bool
 }
 
 // add adds a message that arrives now.
@@ -71,7 +74,7 @@ func (s *Session) needsNewSession(payload []byte, unreadable *arrivals) bool {
 // tsmin + N/4)", with tsmax 160.
 // Must be called with session.mu held.
 func (s *Session) peerMissesMessages(unreadable *arrivals) bool {
-	if s.handshakeState != nil || !s.acked || s.askedAt.IsZero() {
+	if s.handshakeState != nil || !s.heard.acked.Load() || s.askedAt.IsZero() {
 		return false
 	}
 	if !s.restarting {
@@ -123,6 +126,20 @@ func (s *Session) stopWaitingForAck() {
 	s.askedAt, s.probedAt, s.restarting = time.Time{}, time.Time{}, false
 }
 
+// peerStartsOver reports whether a New Session that the peer sent at sentAt
+// replaces this one although it is young. Otherwise the peer sends nothing but New
+// Sessions until then. It can't reach us on this session if nothing readable arrives
+// on it. If it misses our messages, it doesn't see our acknowledgements either. A
+// New Session from the time when it opened this one is only late.
+func (s *Session) peerStartsOver(sentAt time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.isInitiator || sentAt.Sub(s.openedAt) < ackOverdueAfter {
+		return false
+	}
+	return s.restarting || time.Since(s.lastReceived) >= ackOverdueAfter
+}
+
 // repliedToRestart reports whether hs belongs to a New Session that we sent on an
 // established session. The peer only replies to it if it has replaced the session.
 // Must be called with session.mu held.
@@ -150,7 +167,7 @@ func (s *Session) restart() {
 	s.sendTagSetID, s.recvTagSetID = 0, 0
 	s.usedTags, s.recvTagsetIndex = 0, 0
 	s.pendingAcks, s.expectedAcks = nil, nil
-	s.confirmed, s.acked, s.ackedCounter = false, false, 0
+	s.confirmed, s.ackedCounter = false, 0
 	s.stopWaitingForAck()
 	s.Established = time.Now()
 	for i := range s.pendingNS {

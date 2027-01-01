@@ -71,7 +71,7 @@ func TestLostMessages_PeerKeepsSession(t *testing.T) {
 		require.True(t, p.arrives(p.send()))
 		p.bobSends()
 	}
-	session.heard = &arrivals{}
+	session.heard.last = time.Time{}
 	require.True(t, p.arrives(p.send()), "the peer may have moved to another session")
 	assert.Same(t, session, requireSessionByHash(t, p.alice, p.destHash))
 }
@@ -122,7 +122,7 @@ func TestLostMessages_PeerReplacesSession(t *testing.T) {
 // reply would reach us.
 func TestLostMessages_BothWays(t *testing.T) {
 	p := newLossyPair(t)
-	p.lose(10 * tagWindowMin).heard = &arrivals{}
+	p.lose(10 * tagWindowMin).heard.last = time.Time{}
 
 	_, _, _, err := p.alice.DecryptGarlicMessage(make([]byte, 200))
 	require.Error(t, err)
@@ -130,6 +130,86 @@ func TestLostMessages_BothWays(t *testing.T) {
 	require.True(t, asked)
 	p.alice.unreadable.first = time.Now().Add(-ackOverdueAfter)
 	require.True(t, p.arrives(p.send()))
+}
+
+// bobHearsNothing lets bob's session look as if nothing arrived on it for a while.
+func (p *lossyPair) bobHearsNothing() {
+	session := firstSession(p.t, p.bob)
+	session.openedAt = session.openedAt.Add(-ackOverdueAfter)
+	session.lastReceived = session.lastReceived.Add(-ackOverdueAfter)
+}
+
+// bobReplies lets bob answer a New Session of alice without being told to reply.
+func (p *lossyPair) bobReplies() {
+	p.t.Helper()
+	payload := mustBuildNSReplyPayload(p.t, []byte("reply"))
+	reply, err := p.bob.EncryptGarlicMessage(p.sessionHash, p.alice.GetPublicKey(), payload)
+	require.NoError(p.t, err)
+	_, err = p.bob.EncryptGarlicMessage(p.sessionHash, p.alice.GetPublicKey(), payload)
+	require.Error(p.t, err, "alice may not have the keys yet")
+	_, err = p.bob.EncryptNewSessionReply(p.sessionHash, payload)
+	require.Error(p.t, err, "a second reply has other keys")
+	_, _, _, err = p.alice.DecryptGarlicMessage(reply)
+	require.NoError(p.t, err)
+}
+
+// TestLostMessages_PeerRepliesSoon verifies that the peer replaces a young session
+// that we can't use any more, instead of getting only New Sessions for 3 minutes.
+func TestLostMessages_PeerRepliesSoon(t *testing.T) {
+	p := newLossyPair(t)
+	p.lose(10 * tagWindowMin)
+	p.bobHearsNothing()
+	require.True(t, p.arrives(p.send()))
+	p.bobReplies()
+
+	for range 2 * tagWindowMin {
+		msg, asked := p.send()
+		require.True(t, asked, "sent as New Session")
+		require.True(t, p.arrives(msg, asked))
+		p.bobSends()
+	}
+}
+
+// TestLostMessages_Unconfirmed is the same for a session on which none of our
+// Existing Session messages arrived.
+func TestLostMessages_Unconfirmed(t *testing.T) {
+	p := &lossyPair{t: t, payload: mustBuildNSPayload(t, []byte("hello"))}
+	p.alice, p.bob = createLinkedManagers(t)
+	p.destHash, p.sessionHash = mustBootstrapSessionWithHash(t, p.alice, p.bob)
+	session := requireSessionByHash(t, p.alice, p.destHash)
+	for session.MessageCounter < tagWindowMin {
+		session.lastSent = time.Time{}
+		p.send()
+	}
+	p.bobHearsNothing()
+	require.True(t, p.arrives(p.send()))
+	p.bobReplies()
+
+	msg, asked := p.send()
+	require.True(t, asked, "sent as New Session")
+	require.True(t, p.arrives(msg, asked))
+	p.bobSends()
+}
+
+// TestPeerStartsOver covers the New Sessions that must not replace a young session.
+func TestPeerStartsOver(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-ackOverdueAfter)
+	for name, tc := range map[string]struct {
+		session *Session
+		want    bool
+	}{
+		"nothing readable":       {&Session{openedAt: old, lastReceived: old}, true},
+		"peer misses ours":       {&Session{openedAt: old, lastReceived: now, restarting: true}, true},
+		"in use":                 {&Session{openedAt: old, lastReceived: now}, false},
+		"late":                   {&Session{openedAt: now, lastReceived: old}, false},
+		"late, peer misses ours": {&Session{openedAt: now, lastReceived: now, restarting: true}, false},
+		"opened by us":           {&Session{isInitiator: true, lastReceived: old}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.session.peerStartsOver(now))
+		})
+	}
 }
 
 // TestHeard_IsSharedByPeer verifies that the sessions with a peer share what we hear
@@ -143,6 +223,10 @@ func TestHeard_IsSharedByPeer(t *testing.T) {
 	require.NotSame(t, ours, theirs)
 	assert.Same(t, ours.heard, theirs.heard)
 	assert.False(t, ours.heard.began().IsZero())
+
+	// One that acknowledges on one of them does so on the other.
+	ours.takeExpectedAcks([]AckEntry{{}})
+	assert.True(t, theirs.heard.acked.Load())
 }
 
 // TestOutage_PeerMayAnswer verifies that the peer has time to acknowledge a message
@@ -204,21 +288,23 @@ func TestLostMessages_ProbesEnd(t *testing.T) {
 // TestPeerMissesMessages covers the peers that are quiet although all is well.
 func TestPeerMissesMessages(t *testing.T) {
 	overdue := time.Now().Add(-ackOverdueAfter)
-	row, none := &arrivals{first: overdue, last: time.Now()}, &arrivals{}
+	row, none, never := &arrivals{first: overdue, last: time.Now()}, &arrivals{}, &arrivals{first: overdue, last: time.Now()}
+	row.acked.Store(true)
+	none.acked.Store(true)
 	for name, tc := range map[string]struct {
 		session    *Session
 		unreadable *arrivals
 		want       bool
 	}{
-		"lost":               {&Session{acked: true, askedAt: overdue, heard: row, MessageCounter: tagWindowMin}, none, true},
-		"lost both ways":     {&Session{acked: true, askedAt: overdue, heard: none, MessageCounter: tagWindowMin}, row, true},
-		"nothing arrives":    {&Session{acked: true, askedAt: overdue, heard: none, MessageCounter: 1000}, none, false},
-		"never acknowledged": {&Session{askedAt: overdue, heard: row, MessageCounter: 1000}, row, false},
-		"not asked":          {&Session{acked: true, heard: row, MessageCounter: 1000}, row, false},
-		"may still answer":   {&Session{acked: true, askedAt: time.Now(), heard: row, MessageCounter: 1000}, row, false},
-		"few messages":       {&Session{acked: true, askedAt: overdue, heard: row, MessageCounter: tagWindowMin - 1}, row, false},
+		"lost":               {&Session{askedAt: overdue, heard: row, MessageCounter: tagWindowMin}, none, true},
+		"lost both ways":     {&Session{askedAt: overdue, heard: none, MessageCounter: tagWindowMin}, row, true},
+		"nothing arrives":    {&Session{askedAt: overdue, heard: none, MessageCounter: 1000}, none, false},
+		"never acknowledged": {&Session{askedAt: overdue, heard: never, MessageCounter: 1000}, row, false},
+		"not asked":          {&Session{heard: row, MessageCounter: 1000}, row, false},
+		"may still answer":   {&Session{askedAt: time.Now(), heard: row, MessageCounter: 1000}, row, false},
+		"few messages":       {&Session{askedAt: overdue, heard: row, MessageCounter: tagWindowMin - 1}, row, false},
 		"peer looks further ahead": {
-			&Session{acked: true, askedAt: overdue, heard: row, ackedCounter: 400, MessageCounter: 400 + 4*tagWindowMin}, row, false,
+			&Session{askedAt: overdue, heard: row, ackedCounter: 400, MessageCounter: 400 + 4*tagWindowMin}, row, false,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

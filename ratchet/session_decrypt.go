@@ -202,7 +202,8 @@ func (sm *SessionManager) decryptNewSession(msg []byte) ([]byte, *[32]byte, erro
 	// Spec §1b / replay-prevention: reject NS messages whose DateTime block
 	// is too old or too far in the future. A captured NS can otherwise be
 	// replayed to reset the active session keyed on the initiator's static key.
-	if err := sm.validateNSDateTimeFreshness(result.plaintext); err != nil {
+	sentAt, err := sm.validateNSDateTimeFreshness(result.plaintext)
+	if err != nil {
 		return nil, nil, oops.Wrapf(err, "New Session message rejected")
 	}
 
@@ -233,7 +234,7 @@ func (sm *SessionManager) decryptNewSession(msg []byte) ([]byte, *[32]byte, erro
 		return result.plaintext, nil, nil
 	}
 
-	if err := sm.initializeInboundRatchetState(result.initiatorStaticPub, result.keys, result.hs); err != nil {
+	if err := sm.initializeInboundRatchetState(result.initiatorStaticPub, result.keys, result.hs, sentAt); err != nil {
 		return nil, nil, err
 	}
 
@@ -253,7 +254,7 @@ func (sm *SessionManager) decryptNewSession(msg []byte) ([]byte, *[32]byte, erro
 // uses the handshake state and tagset corresponding to the incoming NS. Bob must
 // maintain the handshake state and tagset for all NS messages received, until an
 // ES message is received."
-func (sm *SessionManager) initializeInboundRatchetState(remotePubKey [32]byte, keys *sessionKeys, hs *noiseHandshakeState) error {
+func (sm *SessionManager) initializeInboundRatchetState(remotePubKey [32]byte, keys *sessionKeys, hs *noiseHandshakeState, sentAt time.Time) error {
 	sessionHash := types.SHA256(remotePubKey[:])
 
 	sm.mu.Lock()
@@ -261,13 +262,15 @@ func (sm *SessionManager) initializeInboundRatchetState(remotePubKey [32]byte, k
 	heard := sm.heardFromLocked(remotePubKey)
 	heard.add()
 
+	startsOver := false
 	if existing, exists := sm.sessions[sessionHash]; exists {
+		startsOver = existing.peerStartsOver(sentAt)
 		// Spec: "Replace session if NS received after: 3 minutes" - Java
 		// RatchetSKM.addSession() restarts an inbound session only once it is
 		// older than SESSION_REPLACE_AGE; a fresh duplicate NS is a retransmit
 		// and must be answered with a NEW NSR rather than by discarding the
 		// session and dropping the NS.
-		if time.Since(existing.Established) > sessionReplaceAge {
+		if startsOver || time.Since(existing.Established) > sessionReplaceAge {
 			flog("initializeInboundRatchetState", logger.Fields{"age": time.Since(existing.Established).String()}).
 				Debug("Peer restarted with the same key - replacing the stale inbound session")
 			sm.cleanupSessionIndexesLocked(existing, sessionHash)
@@ -284,6 +287,7 @@ func (sm *SessionManager) initializeInboundRatchetState(remotePubKey [32]byte, k
 	session.handshakeState = hs
 	session.isInitiator = false
 	session.heard = heard
+	session.openedAt, session.repliesOnce = sentAt, startsOver
 
 	// Enforce the session cap to prevent memory exhaustion from malicious peers
 	// sending many New Session messages with different ephemeral keys.
@@ -390,7 +394,7 @@ func (sm *SessionManager) registerNSRTagLocked(session *Session, hs *noiseHandsh
 	}
 	session.pendingNS = append(session.pendingNS, pendingNS{
 		hs: hs, tags: tags, sentAt: time.Now(),
-		restarts: session.handshakeState == nil && session.confirmed,
+		restarts: session.handshakeState == nil && (session.confirmed || session.MessageCounter >= tagWindowMin),
 	})
 	return nil
 }
