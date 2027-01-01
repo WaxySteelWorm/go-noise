@@ -221,6 +221,7 @@ type SSU2Conn struct {
 	// Pending outbound packets awaiting ACK
 	pendingPackets map[uint32]*PendingPacket
 	pendingMutex   sync.RWMutex
+	probe          tailProbe
 
 	// Deadlines
 	readDeadline  time.Time
