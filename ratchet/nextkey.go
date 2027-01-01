@@ -145,13 +145,17 @@ func (s *Session) applyReverseNextKey(info NextKeyInfo) error {
 	}
 
 	dir := s.sendDir
-	// i2pd lines 401-403 acceptance rule:
-	//   ((!newKey || !keyID) && keyID == send.keyID) || (newKey && keyID == send.keyID-1)
-	matches := (!dir.newKey || dir.keyID == 0) && info.KeyID == dir.keyID ||
-		(dir.newKey && info.KeyID == dir.keyID-1)
-	if !matches {
+	// The peer answers with a new key if we asked for one, otherwise with the ID of
+	// its last key. That one was sent with the key before, so a block with the key is
+	// a late one from the previous exchange.
+	asked := !dir.newKey || dir.keyID == 0
+	expected := dir.keyID
+	if !asked {
+		expected--
+	}
+	if info.KeyID != expected || info.KeyPresent != asked {
 		flog("applyReverseNextKey", logger.Fields{"key_id": info.KeyID, "send_key_id": dir.keyID}).
-			Debug("Unexpected next key ID, ignoring")
+			Debug("Unexpected next key, ignoring")
 		return nil
 	}
 	if info.KeyPresent {

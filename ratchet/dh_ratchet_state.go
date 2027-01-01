@@ -115,16 +115,18 @@ func (s *Session) prepareSend() error {
 //
 // newKey is derived from the block's request-reverse flag: the peer only sets it
 // when it wants a fresh key from us.
-// It returns handled=false when the block is a duplicate of one already
-// processed, so the caller skips the DH.
+// It returns handled=false when the block is not for the tag set that follows the
+// current one, so the caller skips the DH.
 func (s *Session) prepareRecv(keyID uint16, newKey bool, remotePub [32]byte, keyPresent bool) (handled bool, err error) {
 	if s.recvDir == nil {
 		s.recvDir = &dhDirection{}
-	} else if keyID == s.recvDir.keyID && newKey == s.recvDir.newKey {
-		// i2pd line 428: duplicate new/old key notification for the same ID -
-		// the forward block is re-sent until our reverse block lands, so this is
-		// the normal loss-recovery path, not an error.
-		flog("prepareRecv", logger.Fields{"key_id": keyID, "new_key": newKey}).Debug("Duplicate forward NextKey received, ignoring")
+	} else if next := (&dhDirection{keyID: keyID, newKey: newKey}); next.receiveTagSetID() != s.recvDir.receiveTagSetID()+1 {
+		// The forward block is re-sent until our reverse block lands, and a message
+		// may arrive late, after further exchanges. Ratcheting again for an earlier
+		// tag set would replace the one the peer uses.
+		// Spec ref: ecies.md §"KEY AND TAG SET IDS" - "Key and tag set ID numbers
+		// must be sequential."
+		flog("prepareRecv", logger.Fields{"key_id": keyID, "new_key": newKey}).Debug("Forward NextKey is not for the next tag set, ignoring")
 		return false, nil
 	}
 	// i2pd assigns the received key ID to the receive ratchet in both the

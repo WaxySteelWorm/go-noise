@@ -566,6 +566,93 @@ func TestNextKeyExchange_BusySession(t *testing.T) {
 	assert.Equal(t, uint16(1), senderSession.sendTagSetID)
 }
 
+// TestNextKeyExchange_LateForwardKey delivers a message with a forward block only
+// after the next exchange. The exchange that follows must still work.
+func TestNextKeyExchange_LateForwardKey(t *testing.T) {
+	for late := 1; late <= 4; late++ {
+		t.Run(fmt.Sprintf("tag set %d", late), func(t *testing.T) {
+			sender, receiver := createLinkedManagers(t)
+			destHash, sessionHash := mustBootstrapSessionWithHash(t, sender, receiver)
+			senderSession := lookupSessionByHash(t, sender, destHash)
+			send := func() []byte {
+				enc, err := sender.EncryptGarlicMessage(destHash, receiver.ourPublicKey, []byte("data"))
+				require.NoError(t, err)
+				return enc
+			}
+			receive := func(enc []byte, msg string) {
+				_, _, _, err := receiver.DecryptGarlicMessage(enc)
+				require.NoError(t, err, msg)
+			}
+			exchange := func(tagSet int) (delayed []byte) {
+				senderSession.mu.Lock()
+				senderSession.usedTags = nextKeyTagThreshold
+				senderSession.mu.Unlock()
+				receive(send(), "forward block")
+				delayed = send()
+				reverse, err := receiver.EncryptGarlicMessage(sessionHash, sender.ourPublicKey, []byte("data"))
+				require.NoError(t, err)
+				_, _, _, err = sender.DecryptGarlicMessage(reverse)
+				require.NoError(t, err)
+				receive(send(), fmt.Sprintf("first message on tag set %d", tagSet))
+				return delayed
+			}
+
+			var delayed []byte
+			for tagSet := 1; tagSet <= late; tagSet++ {
+				delayed = exchange(tagSet)
+			}
+			exchange(late + 1)
+			receive(delayed, "late message")
+			exchange(late + 2)
+			exchange(late + 3)
+		})
+	}
+}
+
+// TestNextKeyExchange_LateReverseKey delivers a reverse block only when the next
+// exchange has begun. The receiver missed the first forward block, so the sender must
+// keep sending it.
+func TestNextKeyExchange_LateReverseKey(t *testing.T) {
+	sender, receiver := createLinkedManagers(t)
+	destHash, sessionHash := mustBootstrapSessionWithHash(t, sender, receiver)
+	senderSession := lookupSessionByHash(t, sender, destHash)
+	send := func() []byte {
+		enc, err := sender.EncryptGarlicMessage(destHash, receiver.ourPublicKey, []byte("data"))
+		require.NoError(t, err)
+		return enc
+	}
+	reply := func() []byte {
+		enc, err := receiver.EncryptGarlicMessage(sessionHash, sender.ourPublicKey, []byte("data"))
+		require.NoError(t, err)
+		return enc
+	}
+
+	for tagSet := uint16(1); tagSet <= 5; tagSet++ {
+		senderSession.mu.Lock()
+		senderSession.usedTags = nextKeyTagThreshold
+		senderSession.mu.Unlock()
+		_, _, _, err := receiver.DecryptGarlicMessage(send())
+		require.NoError(t, err)
+		onTime, late := reply(), reply()
+		_, _, _, err = sender.DecryptGarlicMessage(onTime)
+		require.NoError(t, err)
+		_, _, _, err = receiver.DecryptGarlicMessage(send())
+		require.NoError(t, err)
+
+		senderSession.mu.Lock()
+		senderSession.usedTags = nextKeyTagThreshold
+		senderSession.mu.Unlock()
+		_ = send() // lost
+		_, _, _, err = sender.DecryptGarlicMessage(late)
+		require.NoError(t, err)
+		senderSession.mu.Lock()
+		assert.Equal(t, tagSet, senderSession.sendTagSetID, "no exchange without the peer")
+		senderSession.mu.Unlock()
+		_, _, _, err = receiver.DecryptGarlicMessage(send())
+		require.NoError(t, err, "after tag set %d", tagSet)
+	}
+}
+
 // ============================================================================
 // Rotation trigger
 // ============================================================================
