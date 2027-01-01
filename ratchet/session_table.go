@@ -2,6 +2,7 @@ package ratchet
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/go-i2p/logger"
@@ -190,18 +191,13 @@ func (sm *SessionManager) removeTagFromPendingList(tag [8]byte, session *Session
 	// current pending list by design (ecies.md §"DH RATCHET MESSAGE FLOW":
 	// "listen for tags in both tagsets"), so there is nothing to remove.
 	for _, retired := range session.retiredRecv {
-		for _, t := range retired.tags {
-			if t == tag {
-				return false
-			}
+		if _, ok := retired.tagCounter[tag]; ok {
+			return false
 		}
 	}
-	for i, pendingTag := range session.pendingTags {
-		if pendingTag == tag {
-			session.pendingTags[i] = session.pendingTags[len(session.pendingTags)-1]
-			session.pendingTags = session.pendingTags[:len(session.pendingTags)-1]
-			return true
-		}
+	if i := slices.Index(session.pendingTags, tag); i >= 0 {
+		session.pendingTags = slices.Delete(session.pendingTags, i, i+1)
+		return true
 	}
 	// The tag was present in the manager's tag index but absent from this
 	// session's pendingTags, violating the invariant tagIndex ⊆ pendingTags.
@@ -355,6 +351,11 @@ func (sm *SessionManager) cleanupSessionIndexesLocked(session *Session, hash [32
 	for _, tag := range session.pendingTags {
 		delete(sm.tagIndex, tag)
 		delete(sm.tagCounterIndex, tag)
+	}
+	for _, retired := range session.retiredRecv {
+		for tag := range retired.tagCounter {
+			sm.removeTagsFromIndex(tag)
+		}
 	}
 	sm.clearNSRTagsLocked(session)
 	delete(sm.sessions, hash)

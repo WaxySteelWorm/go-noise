@@ -517,6 +517,7 @@ func (sm *SessionManager) applyNSRKeysToSessionWhileLocked(session *Session, nsr
 		delete(sm.tagCounterIndex, tag)
 	}
 	session.pendingTags = nil
+	session.recvTagCounter = nil
 
 	// Install post-handshake ratchets. The first DH ratchet starts from their root keys.
 	session.sendRootKey = sendRootKey
@@ -539,11 +540,10 @@ func (sm *SessionManager) applyNSRKeysToSessionWhileLocked(session *Session, nsr
 // decryptExistingSession decrypts an Existing Session message using ratchet state.
 //
 // It implements a receive window to handle out-of-order delivery without
-// desynchronising the receive counter.  The window covers
-// [recvWindowBase, recvWindowBase+recvWindowSize) counters.  Message keys are
-// pre-derived for every counter in the window; on a successful decrypt the used
-// key is removed and the window base is advanced past any trailing consumed
-// counters.
+// desynchronising the receive counter.  The window reaches from recvWindowBase to
+// the last registered tag.  Keys are derived up to the newest message and kept for
+// the ones it skipped; on a successful decrypt the used key is removed and the
+// window base is advanced past any trailing consumed counters.
 //
 // counterHint, when non-nil, provides the ES message counter associated with
 // the session tag (from tagCounterIndex). This enables O(1) AEAD decryption
@@ -567,18 +567,13 @@ func (sm *SessionManager) decryptExistingSession(
 		return nil, [8]byte{}, 0, 0, err
 	}
 
-	// Ensure the key cache covers the full current window.
-	// Guard against uint32 overflow: cap windowEnd to recvFillMark + recvWindowSize
-	// to prevent multi-billion iteration loops when session lifetime approaches MaxUint32.
-	windowEnd := session.recvWindowBase + recvWindowSize
-	if windowEnd < session.recvWindowBase {
-		// Overflow: cap at recvFillMark + recvWindowSize instead of saturating
-		// to MaxUint32, which would cause fillRecvKeyCache to iterate billions
-		// of times on long-lived sessions.
-		windowEnd = session.recvFillMark + recvWindowSize
+	// Derive keys only up to this message, like i2pd and Java I2P. The tags ahead
+	// need none yet.
+	windowEnd := session.recvFillMark
+	if counter, ok := session.recvTagCounter[sessionTag]; ok {
+		windowEnd = max(windowEnd, counter+1)
+		delete(session.recvTagCounter, sessionTag)
 	}
-	// Every tag we registered needs its key, also when the base is far behind.
-	windowEnd = max(windowEnd, session.nextRecvTagCounter)
 	if err := fillRecvKeyCache(session, windowEnd); err != nil {
 		return nil, [8]byte{}, 0, 0, err
 	}
@@ -597,7 +592,7 @@ func (sm *SessionManager) decryptExistingSession(
 		plaintext, usedCounter, ackTagSetID, found = decryptRetiredTagset(session, sessionTag, ciphertext, tag)
 		fromPrevTagset = found
 	}
-	if !found {
+	if !found && counterHint == nil {
 		ackTagSetID = session.recvTagSetID
 		plaintext, usedCounter, found = scanWindowDecrypt(session, ciphertext, tag, sessionTag, windowEnd)
 	}
@@ -752,7 +747,7 @@ func (sm *SessionManager) processDecryptedESBlocks(session *Session, plaintext [
 				flog("processDecryptedESBlocks").WithError(pnErr).Warn("Malformed MessageNumber block in ES payload")
 				continue
 			}
-			trimRecvWindowByPN(session, pn)
+			sm.trimRecvWindowByPN(session, pn)
 
 		case BlockAckRequest:
 			sm.processAckRequest(session, counter, tagSetID)
@@ -891,15 +886,10 @@ func tryRetiredTagset(prev *prevRecvTagset, session *Session, sessionTag [8]byte
 	if !known {
 		return nil, 0, 0, false
 	}
-	windowEnd := prev.windowBase + recvWindowSize
-	if windowEnd < prev.windowBase {
-		windowEnd = prev.fillMark + recvWindowSize
-	}
-	windowEnd = max(windowEnd, counter+1)
-	if counter < prev.windowBase || counter >= windowEnd {
+	if counter < prev.windowBase {
 		return nil, 0, 0, false
 	}
-	if err := prev.fillKeyCache(session, windowEnd); err != nil {
+	if err := prev.fillKeyCache(session, counter+1); err != nil {
 		return nil, 0, 0, false
 	}
 	key, ok := prev.keyCache[counter]
@@ -911,10 +901,13 @@ func tryRetiredTagset(prev *prevRecvTagset, session *Session, sessionTag [8]byte
 		return nil, 0, 0, false
 	}
 	delete(prev.keyCache, counter)
+	delete(prev.tagCounter, sessionTag)
 	for prev.windowBase < prev.fillMark {
-		if _, stillPending := prev.keyCache[prev.windowBase]; stillPending {
+		_, stillPending := prev.keyCache[prev.windowBase]
+		if stillPending && prev.windowBase+recvWindowSize >= counter {
 			break
 		}
+		delete(prev.keyCache, prev.windowBase)
 		prev.windowBase++
 	}
 	flog("decryptRetiredTagset", logger.Fields{"tag_set_id": prev.tagSetID, "counter": counter}).

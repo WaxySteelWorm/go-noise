@@ -114,11 +114,13 @@ func (sm *SessionManager) extendRetiredTagset(session *Session, tagSetID uint16,
 	defer sm.mu.Unlock()
 	session.mu.Lock()
 	defer session.mu.Unlock()
+	ahead := uint32(targetTagWindowSize(counter, 1))
 	for _, retired := range session.retiredRecv {
 		if retired.tagSetID != tagSetID {
 			continue
 		}
-		for retired.nextTag <= counter+tagWindowMax {
+		end := min(counter+ahead+1, retired.nextTag+tagWindowStep)
+		for retired.nextTag < end {
 			tag, err := retired.tagRatchet.GenerateNextTag()
 			if err != nil {
 				return
@@ -131,6 +133,21 @@ func (sm *SessionManager) extendRetiredTagset(session *Session, tagSetID uint16,
 			}
 			retired.nextTag++
 		}
+		sm.dropStaleRetiredTagsLocked(retired)
+	}
+}
+
+// dropStaleRetiredTagsLocked forgets the tags of a retired tag set that are used or
+// behind its window. Must be called with sm.mu (write) and session.mu held.
+func (sm *SessionManager) dropStaleRetiredTagsLocked(retired *prevRecvTagset) {
+	for len(retired.tags) > 0 {
+		tag := retired.tags[0]
+		if counter, unused := retired.tagCounter[tag]; unused && counter >= retired.windowBase {
+			return
+		}
+		sm.removeTagsFromIndex(tag)
+		delete(retired.tagCounter, tag)
+		retired.tags = retired.tags[1:]
 	}
 }
 

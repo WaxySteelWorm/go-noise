@@ -87,17 +87,17 @@ func TestNSRTagset_BothSidesAgree(t *testing.T) {
 	assert.Equal(t, []byte("reply-2"), got)
 }
 
-// TestTargetTagWindowSize covers the look-ahead that Java I2P uses: 24 + N/2, up
-// to 320, and 320 from the start after a DH ratchet.
+// TestTargetTagWindowSize covers the look-ahead that i2pd uses: 24 + 2N, up to 800.
+// After a DH ratchet it starts at 320, as in Java I2P.
 func TestTargetTagWindowSize(t *testing.T) {
 	assert.Equal(t, 24, targetTagWindowSize(0, 0))
-	assert.Equal(t, 24+1, targetTagWindowSize(2, 0), "N=2 must add exactly one entry")
-	assert.Equal(t, 320, targetTagWindowSize(600, 0), "growth must clamp at the maximum")
+	assert.Equal(t, 24+4, targetTagWindowSize(2, 0), "every message must add two entries")
+	assert.Equal(t, 800, targetTagWindowSize(600, 0), "growth must clamp at the maximum")
 
-	// Tagset 1+ starts fully grown.
+	// Tagset 1+ starts with a large window.
 	assert.Equal(t, 320, targetTagWindowSize(0, 1))
 	assert.Equal(t, 320, targetTagWindowSize(0, 7))
-	assert.Equal(t, 320, targetTagWindowSize(1000, 1))
+	assert.Equal(t, 800, targetTagWindowSize(1000, 1))
 }
 
 // TestInboundWindow_UsesInboundTagIndex covers ecies.md §"4b) Session Tag
@@ -139,7 +139,7 @@ func TestInboundWindow_UsesInboundTagIndex(t *testing.T) {
 	// After one receiving DH ratchet the tagset is "1+", so the same N yields a
 	// much larger window.
 	session.recvTagsetIndex = 1
-	assert.Equal(t, 320, targetTagWindowSize(session.usedRecvTags, session.recvTagsetIndex))
+	assert.Equal(t, 320+2, targetTagWindowSize(session.usedRecvTags, session.recvTagsetIndex))
 }
 
 // TestValidateOutboundPayload covers ecies.md §"Block Ordering Rules" and

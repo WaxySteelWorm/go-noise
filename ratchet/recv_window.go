@@ -1,6 +1,9 @@
 package ratchet
 
 import (
+	"slices"
+	"sort"
+
 	"github.com/go-i2p/logger"
 	"github.com/samber/oops"
 )
@@ -43,37 +46,37 @@ func slideRecvWindow(session *Session, newest uint32) {
 	}
 }
 
+// firstPendingFrom returns the index of the first pending tag whose message number
+// is at least counter. The pending tags are sorted by message number.
+//
+// Must be called with session.mu held.
+func firstPendingFrom(session *Session, counter uint32) int {
+	return sort.Search(len(session.pendingTags), func(i int) bool {
+		return session.recvTagCounter[session.pendingTags[i]] >= counter
+	})
+}
+
 // tagsAhead counts the pending tags after the newest message. Tags of skipped
 // messages stay pending but must not count as look-ahead.
 //
 // Must be called with session.mu held.
 func tagsAhead(session *Session) int {
-	ahead := 0
-	for _, tag := range session.pendingTags {
-		if session.recvTagCounter[tag] >= session.newestRecvCounter {
-			ahead++
-		}
-	}
-	return ahead
+	return len(session.pendingTags) - firstPendingFrom(session, session.newestRecvCounter)
 }
 
 // dropStaleTagsLocked forgets the pending tags behind the receive window.
 //
 // Must be called with sm.mu (write) and session.mu held.
 func (sm *SessionManager) dropStaleTagsLocked(session *Session) {
-	kept := session.pendingTags[:0]
-	for _, tag := range session.pendingTags {
-		if session.recvTagCounter[tag] >= session.recvWindowBase {
-			kept = append(kept, tag)
-			continue
-		}
+	stale := firstPendingFrom(session, session.recvWindowBase)
+	for _, tag := range session.pendingTags[:stale] {
 		delete(session.recvTagCounter, tag)
 		if sm.tagIndex[tag] == session {
 			delete(sm.tagIndex, tag)
 			delete(sm.tagCounterIndex, tag)
 		}
 	}
-	session.pendingTags = kept
+	session.pendingTags = slices.Delete(session.pendingTags, 0, stale)
 }
 
 // zeroAndClearMap zeroes the 32-byte value for every key in m, then returns a
@@ -152,8 +155,10 @@ func (p *prevRecvTagset) fillKeyCache(session *Session, upTo uint32) error {
 // Trimming the live cache instead — as this function previously attempted with a
 // predicate that could not be satisfied — made the whole rule a no-op.
 //
-// This is safe to call from outside session.mu — it acquires the lock itself.
-func trimRecvWindowByPN(session *Session, pn uint16) {
+// This is safe to call from outside sm.mu and session.mu — it acquires both itself.
+func (sm *SessionManager) trimRecvWindowByPN(session *Session, pn uint16) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
 	session.mu.Lock()
 	defer session.mu.Unlock()
 
@@ -177,6 +182,7 @@ func trimRecvWindowByPN(session *Session, pn uint16) {
 		}
 		for tag, counter := range retired.tagCounter {
 			if counter > pn32 {
+				sm.removeTagsFromIndex(tag)
 				delete(retired.tagCounter, tag)
 				retired.tags = removeTag(retired.tags, tag)
 			}
