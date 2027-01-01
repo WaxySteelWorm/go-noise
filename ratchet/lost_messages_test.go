@@ -227,6 +227,11 @@ func TestHeard_IsSharedByPeer(t *testing.T) {
 	// One that acknowledges on one of them does so on the other.
 	ours.takeExpectedAcks([]AckEntry{{}})
 	assert.True(t, theirs.heard.acked.Load())
+
+	require.Len(t, bob.sessions, 2)
+	for _, session := range bob.sessions {
+		assert.Same(t, bob.heardFromLocked(alice.GetPublicKey()), session.heard)
+	}
 }
 
 // TestOutage_PeerMayAnswer verifies that the peer has time to acknowledge a message
