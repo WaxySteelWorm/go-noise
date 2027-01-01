@@ -201,9 +201,9 @@ func TestReceiveWindow_LostMessages(t *testing.T) {
 }
 
 // TestReceiveWindow_LostRun verifies that a session survives as many lost
-// messages in a row as it does in Java I2P.
+// messages in a row as it does in i2pd.
 func TestReceiveWindow_LostRun(t *testing.T) {
-	for received, lost := range map[int]int{0: 23, 50: 48, 200: 123, 1000: 319} {
+	for received, lost := range map[int]int{0: 23, 50: 123, 200: 423, 1000: 799} {
 		t.Run(fmt.Sprintf("after %d messages", received), func(t *testing.T) {
 			alice, bob := createLinkedManagers(t)
 			destHash := mustBootstrapSession(t, alice, bob)
@@ -228,10 +228,10 @@ func TestReceiveWindow_LateMessage(t *testing.T) {
 	destHash := mustBootstrapSession(t, alice, bob)
 
 	late := make(map[int][]byte)
-	for i := 0; i < 400; i++ {
+	for i := 0; i < 900; i++ {
 		enc, err := alice.EncryptGarlicMessage(destHash, bob.ourPublicKey, []byte("message"))
 		require.NoError(t, err)
-		if i == 200 || i == 399-recvWindowSize {
+		if i == 200 || i == 899-recvWindowSize {
 			late[i] = enc
 			continue
 		}
@@ -239,7 +239,7 @@ func TestReceiveWindow_LateMessage(t *testing.T) {
 		require.NoError(t, err, "message %d", i)
 	}
 
-	_, _, _, err := bob.DecryptGarlicMessage(late[399-recvWindowSize])
+	_, _, _, err := bob.DecryptGarlicMessage(late[899-recvWindowSize])
 	require.NoError(t, err)
 	_, _, _, err = bob.DecryptGarlicMessage(late[200])
 	require.Error(t, err, "older than the window")

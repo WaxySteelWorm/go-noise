@@ -3,6 +3,7 @@ package ratchet
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -243,6 +244,10 @@ func (sm *SessionManager) RegisterOneTimeKey(tag [8]byte, key [32]byte) {
 func (sm *SessionManager) replenishTagWindowOutsideLock(session *Session) {
 	const maxReplenishAttempts = 3
 
+	session.mu.Lock()
+	limit := tagsAhead(session) + tagWindowStep
+	session.mu.Unlock()
+
 	for attempt := 0; attempt < maxReplenishAttempts; attempt++ {
 		// Phase 1: derive tags under session lock only — sm.mu is NOT held here.
 		session.mu.Lock()
@@ -250,7 +255,7 @@ func (sm *SessionManager) replenishTagWindowOutsideLock(session *Session) {
 		// counter (ecies.md §"4b) Session Tag Ratchet": N is "the message number of
 		// the message in the current chain").
 		usedTags := session.usedRecvTags
-		target := targetTagWindowSize(usedTags, session.recvTagsetIndex)
+		target := min(limit, targetTagWindowSize(usedTags, session.recvTagsetIndex))
 		stillNeeded := target - tagsAhead(session)
 		if stillNeeded <= 0 {
 			session.mu.Unlock()
@@ -276,7 +281,7 @@ func (sm *SessionManager) replenishTagWindowOutsideLock(session *Session) {
 		session.mu.Lock()
 		sm.installGeneratedTagsLocked(session, newTags)
 		usedTags = session.usedRecvTags
-		target = targetTagWindowSize(usedTags, session.recvTagsetIndex)
+		target = min(limit, targetTagWindowSize(usedTags, session.recvTagsetIndex))
 		remaining := target - tagsAhead(session)
 		session.mu.Unlock()
 		sm.mu.Unlock()
@@ -290,7 +295,7 @@ func (sm *SessionManager) replenishTagWindowOutsideLock(session *Session) {
 	// All attempts exhausted: check final state and warn if still under-sized.
 	session.mu.Lock()
 	finalUsed := session.usedRecvTags
-	finalTarget := targetTagWindowSize(finalUsed, session.recvTagsetIndex)
+	finalTarget := min(limit, targetTagWindowSize(finalUsed, session.recvTagsetIndex))
 	finalRemaining := finalTarget - tagsAhead(session)
 	session.mu.Unlock()
 
@@ -351,19 +356,13 @@ func (sm *SessionManager) installGeneratedTagsLocked(session *Session, newTags [
 		session.recvTagCounter = make(map[[8]byte]uint32)
 	}
 	sm.dropStaleTagsLocked(session)
-	target := targetTagWindowSize(session.usedRecvTags, session.recvTagsetIndex)
-	ahead := tagsAhead(session)
 	for _, tc := range newTags {
-		if ahead >= target {
-			// Another goroutine may have already replenished; stop early.
-			break
-		}
 		if existing, ok := sm.tagIndex[tc.tag]; ok && existing != session {
 			flog("installGeneratedTagsLocked", logger.Fields{"tag": fmt.Sprintf("%x", tc.tag)}).Warn("Tag collision detected, skipping duplicate tag")
 			continue
 		}
-		session.pendingTags = append(session.pendingTags, tc.tag)
-		ahead++
+		// Another goroutine may have installed later tags already.
+		session.pendingTags = slices.Insert(session.pendingTags, firstPendingFrom(session, tc.counter), tc.tag)
 		sm.tagIndex[tc.tag] = session
 		sm.tagCounterIndex[tc.tag] = tc.counter
 		session.recvTagCounter[tc.tag] = tc.counter

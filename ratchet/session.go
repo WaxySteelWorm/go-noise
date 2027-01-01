@@ -89,7 +89,7 @@ type Session struct {
 	MessageCounter uint32
 	// recvWindowBase is the lowest ES message counter we will still accept.
 	// It advances as leading counters are consumed.
-	// Spec ref: ecies.rst §"Existing Session" — ≤128-message receive window.
+	// It stays at most recvWindowSize behind the newest message.
 	recvWindowBase uint32
 	// recvFillMark is the next counter for which we have NOT yet pre-derived a
 	// message key.  Keys for [recvWindowBase, recvFillMark) live in recvKeyCache.

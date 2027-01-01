@@ -2286,7 +2286,7 @@ func TestTrimRecvWindowByPN_NoKeysToTrim(t *testing.T) {
 	session.retiredRecv = altTagsetList{retired}
 
 	// PN=6 covers every key in the previous tag set, so nothing is trimmed.
-	trimRecvWindowByPN(session, 6)
+	createTestSessionManager(t).trimRecvWindowByPN(session, 6)
 
 	assert.Equal(t, 10, len(session.recvKeyCache),
 		"the live tag set's keys must never be trimmed by PN")
@@ -2313,7 +2313,7 @@ func TestTrimRecvWindowByPN_TrimsPreviousTagsetAbovePN(t *testing.T) {
 
 	// PN=6: the peer sent its last previous-tagset message at counter 6, so
 	// counters 7, 8 and 9 can never arrive.
-	trimRecvWindowByPN(session, 6)
+	createTestSessionManager(t).trimRecvWindowByPN(session, 6)
 
 	for i := uint32(10); i < 20; i++ {
 		_, exists := session.recvKeyCache[i]
