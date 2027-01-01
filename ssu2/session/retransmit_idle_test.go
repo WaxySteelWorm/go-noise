@@ -2,6 +2,7 @@ package session
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -31,6 +32,29 @@ func TestRetransmitLoop_WakesAfterIdle(t *testing.T) {
 			t.Fatalf("round %d: the lost packet was not sent again", round)
 		}
 	}
+}
+
+// TestRetransmitLoop_FindsPacketWithoutWakeUp verifies that a packet whose wake-up
+// is missing is still sent again, only later.
+func TestRetransmitLoop_FindsPacketWithoutWakeUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn, _ := initiatorFixture(t, 9416, 9415, 0)
+		conn.wg.Add(1)
+		go conn.retransmitLoop()
+		time.Sleep(time.Minute)
+		synctest.Wait() // asleep
+
+		packet := conn.newDataPacket()
+		conn.pendingMutex.Lock()
+		conn.pendingPackets[packet.PacketNumber] = &PendingPacket{Packet: packet, NextRetry: time.Now()}
+		conn.pendingMutex.Unlock()
+
+		select {
+		case <-conn.resendQueue:
+		case <-time.After(idleRetransmitInterval + retransmitInterval):
+			t.Fatal("the packet was not sent again")
+		}
+	})
 }
 
 // TestTrackPendingPacket_WakesAfterAccounting verifies that the retransmit loop is

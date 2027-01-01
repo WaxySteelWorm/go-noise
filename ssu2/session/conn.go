@@ -99,6 +99,10 @@ const (
 	// expired pending packets.
 	retransmitInterval = 250 * time.Millisecond
 
+	// idleRetransmitInterval is how often retransmitLoop looks for packets while
+	// none is pending.
+	idleRetransmitInterval = 5 * time.Second
+
 	// handshakeEnqueueTimeout bounds how long ProcessInboundPacket will block
 	// trying to hand a handshake packet to the handshake reader when the
 	// recvQueue is transiently full, before dropping it.

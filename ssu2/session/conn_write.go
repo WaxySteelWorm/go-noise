@@ -405,10 +405,13 @@ func (h *SSU2Conn) retransmitLoop() {
 
 	ticker := time.NewTicker(retransmitInterval)
 	defer ticker.Stop()
+	idle := time.NewTicker(idleRetransmitInterval)
+	defer idle.Stop()
 
 	for {
-		// Without pending packets, sleep until trackPendingPacket adds one.
-		var tick <-chan time.Time
+		// Without pending packets, sleep until trackPendingPacket adds one. The slow
+		// tick finds packets whose wake-up is missing.
+		tick := idle.C
 		if h.hasPendingPackets() {
 			tick = ticker.C
 		}
