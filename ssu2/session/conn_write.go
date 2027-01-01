@@ -700,6 +700,7 @@ func (h *SSU2Conn) sendPacketDirectAndCapture(packet *SSU2Packet) ([]byte, error
 		h.updateActivity()
 	}
 	h.trackPendingPacket(packet, plaintextPayload, len(datagram))
+	h.armProbe()
 
 	return datagram, nil
 }
@@ -1015,6 +1016,7 @@ func (h *SSU2Conn) retireAckedPackets(numbers []uint32) {
 	}
 
 	h.pendingMutex.Lock()
+	numbers = h.withProbed(numbers)
 	ackedBytes := 0
 	var newest time.Time
 	for _, num := range numbers {
@@ -1030,10 +1032,14 @@ func (h *SSU2Conn) retireAckedPackets(numbers []uint32) {
 		}
 		delete(h.pendingPackets, num)
 	}
+	if newest.After(h.probe.sentAt) {
+		h.probe.sentAt = time.Time{} // a later packet arrived
+	}
 	h.pendingMutex.Unlock()
 
 	if !newest.IsZero() {
 		h.rttEstimator.Update(time.Since(newest))
+		h.armProbe()
 	}
 
 	if ackedBytes > 0 && h.congestionController != nil {
