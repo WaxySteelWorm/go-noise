@@ -236,9 +236,10 @@ type Session struct {
 	// acked is set once the peer acknowledged a message.
 	acked bool
 	// askedAt is when we first asked for an acknowledgement since the last one
-	// arrived, or zero, and askedCounter the MessageCounter at that time.
+	// arrived, or zero.
 	askedAt      time.Time
-	askedCounter uint32
+	// ackedCounter follows the last message of the tag set that the peer acknowledged.
+	ackedCounter uint32
 	// restarting is set while New Sessions take the place of messages on this
 	// session, and probedAt is when they began to after the last one sent on it.
 	restarting bool

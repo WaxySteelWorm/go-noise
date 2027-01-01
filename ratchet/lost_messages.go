@@ -75,7 +75,7 @@ func (s *Session) peerMissesMessages(unreadable *arrivals) bool {
 		return false
 	}
 	if !s.restarting {
-		few := s.MessageCounter-s.askedCounter < min(tagWindowMin+s.askedCounter/4, 160)
+		few := s.MessageCounter-min(s.ackedCounter, s.MessageCounter) < min(tagWindowMin+s.ackedCounter/4, 160)
 		if few || !s.ackIsOverdue(unreadable) {
 			return false
 		}
@@ -150,7 +150,7 @@ func (s *Session) restart() {
 	s.sendTagSetID, s.recvTagSetID = 0, 0
 	s.usedTags, s.recvTagsetIndex = 0, 0
 	s.pendingAcks, s.expectedAcks = nil, nil
-	s.confirmed, s.acked, s.askedCounter = false, false, 0
+	s.confirmed, s.acked, s.ackedCounter = false, false, 0
 	s.stopWaitingForAck()
 	s.Established = time.Now()
 	for i := range s.pendingNS {

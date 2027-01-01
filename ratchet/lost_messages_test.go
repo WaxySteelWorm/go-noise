@@ -76,6 +76,18 @@ func TestLostMessages_PeerKeepsSession(t *testing.T) {
 	assert.Same(t, session, requireSessionByHash(t, p.alice, p.destHash))
 }
 
+// TestLostMessages_BeforeAsking verifies that lost messages count even if we only
+// asked for an acknowledgement after them.
+func TestLostMessages_BeforeAsking(t *testing.T) {
+	p := newLossyPair(t)
+	for range 10 * tagWindowMin {
+		_, err := p.alice.EncryptGarlicMessage(p.destHash, p.bob.GetPublicKey(), p.payload)
+		require.NoError(t, err)
+	}
+	p.lose(1)
+	require.True(t, p.arrives(p.send()))
+}
+
 // TestLostMessages_PeerReplacesSession verifies that both sides use the new keys
 // once the peer replies, and that messages sent with the old ones stay readable.
 func TestLostMessages_PeerReplacesSession(t *testing.T) {
@@ -206,7 +218,7 @@ func TestPeerMissesMessages(t *testing.T) {
 		"may still answer":   {&Session{acked: true, askedAt: time.Now(), heard: row, MessageCounter: 1000}, row, false},
 		"few messages":       {&Session{acked: true, askedAt: overdue, heard: row, MessageCounter: tagWindowMin - 1}, row, false},
 		"peer looks further ahead": {
-			&Session{acked: true, askedAt: overdue, heard: row, askedCounter: 400, MessageCounter: 400 + 4*tagWindowMin}, row, false,
+			&Session{acked: true, askedAt: overdue, heard: row, ackedCounter: 400, MessageCounter: 400 + 4*tagWindowMin}, row, false,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

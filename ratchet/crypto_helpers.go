@@ -222,7 +222,7 @@ func (s *Session) installSendTagset(tagSetID uint16) error {
 	// current chain", and both references reset the counter with each new
 	// tagset (i2pd RatchetTagSet::m_NextIndex, Java RatchetTagSet._lastKey).
 	s.MessageCounter = 0
-	s.askedCounter = 0
+	s.ackedCounter = 0
 	s.usedTags = 0
 	return nil
 }
