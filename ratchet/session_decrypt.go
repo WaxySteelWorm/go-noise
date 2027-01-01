@@ -55,6 +55,7 @@ func (sm *SessionManager) DecryptGarlicMessage(encryptedGarlic []byte) ([]byte, 
 	// Fallthrough: New Session (Noise IK / ECIES).
 	plaintext, sessionHash, err := sm.decryptNewSession(encryptedGarlic)
 	if err != nil {
+		sm.unreadable.add()
 		return nil, [8]byte{}, nil, oops.Wrapf(err, "failed to decrypt garlic message")
 	}
 	return plaintext, [8]byte{}, sessionHash, nil
@@ -257,6 +258,8 @@ func (sm *SessionManager) initializeInboundRatchetState(remotePubKey [32]byte, k
 
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+	heard := sm.heardFromLocked(remotePubKey)
+	heard.add()
 
 	if existing, exists := sm.sessions[sessionHash]; exists {
 		// Spec: "Replace session if NS received after: 3 minutes" - Java
@@ -280,6 +283,7 @@ func (sm *SessionManager) initializeInboundRatchetState(remotePubKey [32]byte, k
 
 	session.handshakeState = hs
 	session.isInitiator = false
+	session.heard = heard
 
 	// Enforce the session cap to prevent memory exhaustion from malicious peers
 	// sending many New Session messages with different ephemeral keys.
@@ -384,7 +388,10 @@ func (sm *SessionManager) registerNSRTagLocked(session *Session, hs *noiseHandsh
 		sm.nsrTagIndex[tag] = session
 		session.pendingNSRs[tag] = hs
 	}
-	session.pendingNS = append(session.pendingNS, pendingNS{hs: hs, tags: tags, sentAt: time.Now()})
+	session.pendingNS = append(session.pendingNS, pendingNS{
+		hs: hs, tags: tags, sentAt: time.Now(),
+		restarts: session.handshakeState == nil && session.confirmed,
+	})
 	return nil
 }
 
@@ -436,7 +443,9 @@ func (sm *SessionManager) decryptIncomingNSR(session *Session, hs *noiseHandshak
 	// Initiator sends in keyAB direction (A→B) and receives in keyBA direction (B→A).
 	sm.mu.Lock()
 	session.mu.Lock()
-	if session.handshakeState == nil {
+	if session.repliedToRestart(hs) {
+		session.restart()
+	} else if session.handshakeState == nil {
 		// The session is already established: the peer sent this reply before our
 		// first Existing Session message reached it, so it needs an answer.
 		// lastReceived stays as it is, so that a peer that never reads our messages
@@ -651,6 +660,7 @@ func (sm *SessionManager) decryptExistingSession(
 	}
 
 	session.confirmed = true
+	session.heard.add()
 	session.LastUsed = time.Now()
 	session.lastReceived = time.Now()
 	return plaintext, sessionTag, usedCounter, ackTagSetID, nil

@@ -28,6 +28,8 @@ type pendingNS struct {
 	hs     *noiseHandshakeState
 	tags   [][8]byte
 	sentAt time.Time
+	// restarts is set if the reply replaces an established session.
+	restarts bool
 }
 
 // Session represents an active encrypted session with a remote destination.
@@ -229,6 +231,18 @@ type Session struct {
 	// confirmed is set once an Existing Session message arrived from the peer.
 	// It sends none before it has received one of ours.
 	confirmed bool
+	// heard are the last messages from the peer on any session.
+	heard *arrivals
+	// acked is set once the peer acknowledged a message.
+	acked bool
+	// askedAt is when we first asked for an acknowledgement since the last one
+	// arrived, or zero, and askedCounter the MessageCounter at that time.
+	askedAt      time.Time
+	askedCounter uint32
+	// restarting is set while New Sessions take the place of messages on this
+	// session, and probedAt is when they began to after the last one sent on it.
+	restarting bool
+	probedAt   time.Time
 }
 
 // createSession initializes a new Session with ratchet state from derived keys.
@@ -274,6 +288,7 @@ func createSession(remotePubKey [32]byte, keys *sessionKeys, ourPrivateKey [32]b
 
 	return &Session{
 		RemotePublicKey: remotePubKey,
+		heard:           &arrivals{},
 		// Tag set 0 is the first tag set used after the handshake; no NextKey
 		// blocks have been sent, so there are no key IDs yet.
 		// Spec ref: ecies.md §"KEY AND TAG SET IDS".

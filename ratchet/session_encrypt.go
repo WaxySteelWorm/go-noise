@@ -73,8 +73,7 @@ func (sm *SessionManager) EncryptGarlicMessageWithAck(
 	needsNS := false
 	if exists {
 		session.mu.Lock()
-		needsNS = session.isInitiator && session.handshakeState != nil || session.peerIsSilent() ||
-			session.holdsTagsBack() && ValidateNewSessionPayload(plaintextGarlic) == nil
+		needsNS = session.needsNewSession(plaintextGarlic, &sm.unreadable)
 		session.mu.Unlock()
 	}
 	sm.mu.RUnlock()
@@ -139,6 +138,7 @@ func (sm *SessionManager) storeNewSessionState(
 
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+	session.heard = sm.heardFromLocked(destinationPubKey)
 
 	// A retransmitted New Session must NOT replace the session of an NS that is
 	// still unanswered: each NS carries a fresh ephemeral key, so each produces a
@@ -150,7 +150,8 @@ func (sm *SessionManager) storeNewSessionState(
 	// messages"; §"Multiple NS Messages" - "Each NSR uses the handshake state and
 	// tagset corresponding to the incoming NS."
 	//
-	// Nor may one that is sent to hold back tags replace the session it belongs to.
+	// Nor may one that is sent on an established session replace it, because the
+	// peer may keep that one.
 	if isInitiator {
 		if existing, ok := sm.sessions[destinationHash]; ok && existing.isInitiator {
 			existing.mu.Lock()
